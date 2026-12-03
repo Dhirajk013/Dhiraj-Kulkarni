@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -8,33 +9,81 @@
 @layer base {
   body {
     font-family: var(--font-sans);
-    background-color: #f1f5f9;
-    color: #0f172a;
+    background-color: #14532d;
     margin: 0;
   }
 }
 
-.multisim-grid {
-  background-color: #ffffff;
-  background-image: radial-gradient(#94a3b8 1.15px, transparent 1.15px);
-  background-size: 16px 16px;
+.arena-green-bg {
+  background-color: #14532d;
+  background-image: radial-gradient(rgba(134, 239, 172, 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
-@keyframes currentFlowForward {
+@keyframes spiderWiggleLeft {
+  0%, 100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+}
+
+@keyframes spiderWiggleRight {
+  0%, 100% {
+    transform: rotate(4deg);
+  }
+  50% {
+    transform: rotate(-7deg);
+  }
+}
+
+@keyframes stackPushIn {
   from {
-    stroke-dashoffset: 32;
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
   }
   to {
-    stroke-dashoffset: 0;
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
-.animate-current-flow {
-  animation: currentFlowForward var(--flow-duration, 1.2s) linear infinite;
+@keyframes wallBumpShake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+
+.spider-legs-left {
+  transform-origin: center;
+  animation: spiderWiggleLeft 0.7s ease-in-out infinite;
+}
+
+.spider-legs-right {
+  transform-origin: center;
+  animation: spiderWiggleRight 0.7s ease-in-out infinite;
+}
+
+.stack-frame-enter {
+  animation: stackPushIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-bump {
+  animation: wallBumpShake 180ms ease-in-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-current-flow {
+  .spider-legs-left,
+  .spider-legs-right,
+  .stack-frame-enter,
+  .animate-bump {
     animation: none;
   }
 }

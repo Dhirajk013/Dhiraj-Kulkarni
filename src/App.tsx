@@ -1,487 +1,732 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { HelpAndToolsModal } from './components/HelpAndToolsModal';
-import { AppMode, MenuBar } from './components/MenuBar';
-import { MultimeterPanel } from './components/MultimeterPanel';
-import { PropertiesAndLabPanel } from './components/PropertiesAndLabPanel';
-import { SchematicCanvas } from './components/SchematicCanvas';
-import { WaveformAndPhasor } from './components/WaveformAndPhasor';
-import { CHALLENGES } from './data/challenges';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChallengeId,
-  CircuitParams,
-  ComponentId,
-  MeterMode,
-  MultimeterConfig,
-  ProbeTarget,
-  WireConnectionState,
-} from './types/circuit';
-import { DEFAULT_CIRCUIT_PARAMS, solveRLCircuit } from './utils/rlPhysics';
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  HelpCircle,
+  Pause,
+  Play,
+  RotateCcw,
+  Shuffle,
+  StepForward,
+  Trophy,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { GameInfoModal } from './components/GameInfoModal';
+import { MazeBoard } from './components/MazeBoard';
+import { StackPanel } from './components/StackPanel';
+import {
+  Coord,
+  GameMode,
+  GameStatus,
+  MazeCell,
+  SpeedSetting,
+  StackFrame,
+  TraceEntry,
+} from './types/maze';
+import {
+  canMoveBetween,
+  coordKey,
+  formatCellName,
+  generateMaze,
+  getOpenNeighbors,
+  isSameCoord,
+} from './utils/mazeEngine';
+import {
+  playBumpSound,
+  playPopSound,
+  playPushSound,
+  playVictorySound,
+} from './utils/soundFx';
 
-const ALL_WIRES_CONNECTED: WireConnectionState = {
-  v1ToXmm2: true,
-  xmm2ToR1: true,
-  r1ToL1: true,
-  l1ToGnd: true,
-  v1ToGnd: true,
-  xmm1Parallel: true,
+const SPEED_MS: Record<SpeedSetting, number> = {
+  SLOW: 560,
+  NORMAL: 280,
+  FAST: 110,
 };
 
-const ALL_WIRES_DISCONNECTED: WireConnectionState = {
-  v1ToXmm2: false,
-  xmm2ToR1: false,
-  r1ToL1: false,
-  l1ToGnd: false,
-  v1ToGnd: false,
-  xmm1Parallel: false,
-};
+const DEFAULT_SEED = 4219;
+
+function createInitialStack(size: number): StackFrame[] {
+  return [
+    {
+      id: 'start-0-0',
+      row: 0,
+      col: 0,
+      stepNumber: 1,
+      label: formatCellName(0, 0, size),
+    },
+  ];
+}
+
+function getFacingAngle(from: Coord, to: Coord): number {
+  const dr = to.row - from.row;
+  const dc = to.col - from.col;
+  if (dr === -1) return 0;
+  if (dc === 1) return 90;
+  if (dr === 1) return 180;
+  if (dc === -1) return 270;
+  return 90;
+}
 
 export default function App() {
-  const [params, setParams] = useState<CircuitParams>(DEFAULT_CIRCUIT_PARAMS);
-  const [isRunning, setIsRunning] = useState<boolean>(true);
-  const [showGrid, setShowGrid] = useState<boolean>(true);
-  const [showLabels, setShowLabels] = useState<boolean>(true);
-  const [showWaveform, setShowWaveform] = useState<boolean>(true);
-  const [zoom, setZoom] = useState<number>(1);
-  const [selectedComponent, setSelectedComponent] = useState<ComponentId | null>('V1');
-
-  const [xmm1, setXmm1] = useState<MultimeterConfig>({
-    id: 'XMM1',
-    name: 'Multimeter XMM1',
-    connectionType: 'parallel',
-    mode: 'AC_VOLTAGE',
-    probeTarget: 'SOURCE',
-  });
-
-  const [xmm2, setXmm2] = useState<MultimeterConfig>({
-    id: 'XMM2',
-    name: 'Multimeter XMM2',
-    connectionType: 'series',
-    mode: 'AC_CURRENT',
-    probeTarget: 'SOURCE',
-  });
-
-  const [wires, setWires] = useState<WireConnectionState>(ALL_WIRES_CONNECTED);
-
-  // Game & Challenge State
-  const [appMode, setAppMode] = useState<AppMode>('sandbox');
-  const [activeChallengeId, setActiveChallengeId] =
-    useState<ChallengeId>('identify_components');
-  const [completedChallenges, setCompletedChallenges] = useState<ChallengeId[]>([]);
-  const [score, setScore] = useState<number>(0);
-  const [identifyStep, setIdentifyStep] = useState<'find_resistor' | 'find_inductor' | 'done'>(
-    'find_resistor'
+  const [mazeSize, setMazeSize] = useState<number>(6);
+  const [grid, setGrid] = useState<MazeCell[][]>(() =>
+    generateMaze(6, DEFAULT_SEED)
   );
-  const [challengeFeedback, setChallengeFeedback] = useState<{
-    type: 'success' | 'error' | 'info';
-    message: string;
-  } | null>(null);
-
-  const [activeModal, setActiveModal] = useState<'calculator' | 'help' | null>(null);
-
-  const isCircuitComplete =
-    wires.v1ToXmm2 && wires.xmm2ToR1 && wires.r1ToL1 && wires.l1ToGnd && wires.v1ToGnd;
-
-  const sim = useMemo(
-    () => solveRLCircuit(params, isRunning, isCircuitComplete),
-    [params, isRunning, isCircuitComplete]
+  const [stack, setStack] = useState<StackFrame[]>(() => createInitialStack(6));
+  const [visitedKeys, setVisitedKeys] = useState<Set<string>>(
+    () => new Set([coordKey(0, 0)])
   );
+  const [backtrackedKeys, setBacktrackedKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [facingDeg, setFacingDeg] = useState<number>(90);
+  const [pushCount, setPushCount] = useState<number>(1);
+  const [popCount, setPopCount] = useState<number>(0);
+  const [stepCounter, setStepCounter] = useState<number>(1);
+  const [wallBump, setWallBump] = useState<boolean>(false);
 
-  const awardChallenge = useCallback(
-    (id: ChallengeId, successMessage: string) => {
-      const challenge = CHALLENGES.find((c) => c.id === id);
-      if (!challenge) return;
-      setCompletedChallenges((prev) => {
-        if (prev.includes(id)) return prev;
-        setScore((s) => s + challenge.points);
-        return [...prev, id];
-      });
-      setChallengeFeedback({ type: 'success', message: successMessage });
+  const [gameMode, setGameMode] = useState<GameMode>('MANUAL');
+  const [gameStatus, setGameStatus] = useState<GameStatus>('READY');
+  const [speed, setSpeed] = useState<SpeedSetting>('NORMAL');
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [showInfoModal, setShowInfoModal] = useState<boolean>(false);
+
+  const [traceLog, setTraceLog] = useState<TraceEntry[]>([
+    {
+      id: 'init',
+      type: 'START',
+      message: 'START: Spider placed at Entrance A (0, 0). Stack pushed.',
     },
-    []
+  ]);
+
+  const idCounterRef = useRef<number>(1);
+  const nextId = () => {
+    idCounterRef.current += 1;
+    return `id-${idCounterRef.current}`;
+  };
+
+  const exitCoord: Coord = useMemo(
+    () => ({ row: mazeSize - 1, col: mazeSize - 1 }),
+    [mazeSize]
   );
 
-  // Keyboard shortcuts for Multisim-style F5 / Shift+F5 simulation toggle
+  const spiderPos: Coord = useMemo(() => {
+    const top = stack[stack.length - 1];
+    return top ? { row: top.row, col: top.col } : { row: 0, col: 0 };
+  }, [stack]);
+
+  const isVictorious = isSameCoord(spiderPos, exitCoord);
+
+  // Dead end when current cell has no unvisited open neighbors and is not the exit
+  const isDeadEnd = useMemo(() => {
+    if (isVictorious) return false;
+    const neighbors = getOpenNeighbors(grid, spiderPos);
+    return neighbors.every((n) => visitedKeys.has(coordKey(n.row, n.col)));
+  }, [grid, spiderPos, visitedKeys, isVictorious]);
+
+  const appendTrace = useCallback((type: TraceEntry['type'], message: string) => {
+    setTraceLog((prev) => [{ id: nextId(), type, message }, ...prev.slice(0, 29)]);
+  }, []);
+
+  const resetSpiderOnly = useCallback(
+    (targetSize = mazeSize) => {
+      setStack(createInitialStack(targetSize));
+      setVisitedKeys(new Set([coordKey(0, 0)]));
+      setBacktrackedKeys(new Set());
+      setFacingDeg(90);
+      setPushCount(1);
+      setPopCount(0);
+      setStepCounter(1);
+      setGameStatus('READY');
+      setTraceLog([
+        {
+          id: nextId(),
+          type: 'START',
+          message: 'RESET: Spider returned to Entrance A (0, 0).',
+        },
+      ]);
+    },
+    [mazeSize]
+  );
+
+  const generateNewMaze = useCallback(
+    (newSize = mazeSize) => {
+      const nextGrid = generateMaze(newSize);
+      setMazeSize(newSize);
+      setGrid(nextGrid);
+      setStack(createInitialStack(newSize));
+      setVisitedKeys(new Set([coordKey(0, 0)]));
+      setBacktrackedKeys(new Set());
+      setFacingDeg(90);
+      setPushCount(1);
+      setPopCount(0);
+      setStepCounter(1);
+      setGameStatus('READY');
+      setTraceLog([
+        {
+          id: nextId(),
+          type: 'START',
+          message: `NEW MAZE (${newSize}×${newSize}): Trapped at A (0, 0). Find Exit B!`,
+        },
+      ]);
+    },
+    [mazeSize]
+  );
+
+  const triggerWallBump = useCallback(() => {
+    playBumpSound(soundEnabled);
+    setWallBump(true);
+    setTimeout(() => setWallBump(false), 200);
+    appendTrace('WALL', 'BLOCKED: Dark brown wall blocks that direction.');
+  }, [soundEnabled, appendTrace]);
+
+  // POP top of stack (Backtracking)
+  const performPopBacktrack = useCallback(() => {
+    if (stack.length <= 1 || isVictorious) return;
+
+    const popped = stack[stack.length - 1];
+    const previous = stack[stack.length - 2];
+
+    setFacingDeg(getFacingAngle(popped, previous));
+    setStack((prev) => prev.slice(0, -1));
+    setBacktrackedKeys((prev) => {
+      const next = new Set(prev);
+      next.add(coordKey(popped.row, popped.col));
+      return next;
+    });
+    setPopCount((c) => c + 1);
+    playPopSound(soundEnabled);
+    appendTrace(
+      'POP',
+      `POP ${formatCellName(popped.row, popped.col, mazeSize)} → Backtrack to ${formatCellName(previous.row, previous.col, mazeSize)}`
+    );
+  }, [stack, isVictorious, soundEnabled, appendTrace, mazeSize]);
+
+  // PUSH unvisited neighbor onto stack
+  const performPushMove = useCallback(
+    (target: Coord) => {
+      if (isVictorious) return;
+      const nextStep = stepCounter + 1;
+      const key = coordKey(target.row, target.col);
+
+      setFacingDeg(getFacingAngle(spiderPos, target));
+      setStack((prev) => [
+        ...prev,
+        {
+          id: nextId(),
+          row: target.row,
+          col: target.col,
+          stepNumber: nextStep,
+          label: formatCellName(target.row, target.col, mazeSize),
+        },
+      ]);
+      setVisitedKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      setPushCount((c) => c + 1);
+      setStepCounter(nextStep);
+
+      if (isSameCoord(target, exitCoord)) {
+        setGameStatus('VICTORY');
+        playVictorySound(soundEnabled);
+        appendTrace(
+          'VICTORY',
+          `FREEDOM! Reached Exit B (${target.row}, ${target.col}) in ${nextStep} steps!`
+        );
+      } else {
+        playPushSound(soundEnabled);
+        appendTrace(
+          'PUSH',
+          `PUSH ${formatCellName(target.row, target.col, mazeSize)} onto Stack`
+        );
+      }
+    },
+    [
+      isVictorious,
+      stepCounter,
+      spiderPos,
+      mazeSize,
+      exitCoord,
+      soundEnabled,
+      appendTrace,
+    ]
+  );
+
+  // Single atomic DFS step (Explore unvisited neighbor -> PUSH, else Dead End -> POP)
+  const performDFSStep = useCallback(() => {
+    if (isVictorious) {
+      setGameStatus('VICTORY');
+      return;
+    }
+
+    const openNeighbors = getOpenNeighbors(grid, spiderPos);
+    const nextUnvisited = openNeighbors.find(
+      (n) => !visitedKeys.has(coordKey(n.row, n.col))
+    );
+
+    if (nextUnvisited) {
+      performPushMove(nextUnvisited);
+    } else if (stack.length > 1) {
+      performPopBacktrack();
+    }
+  }, [
+    isVictorious,
+    grid,
+    spiderPos,
+    visitedKeys,
+    performPushMove,
+    stack.length,
+    performPopBacktrack,
+  ]);
+
+  // Auto-DFS Animation Loop
+  useEffect(() => {
+    if (gameMode !== 'AUTO_DFS' || gameStatus !== 'RUNNING' || isVictorious) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      performDFSStep();
+    }, SPEED_MS[speed]);
+
+    return () => window.clearTimeout(timer);
+  }, [gameMode, gameStatus, isVictorious, speed, performDFSStep]);
+
+  // Manual directional movement (handles both forward PUSH and stepping back to previous Stack frame to POP)
+  const handleManualMove = useCallback(
+    (dr: number, dc: number) => {
+      if (isVictorious) return;
+      if (gameMode === 'AUTO_DFS' && gameStatus === 'RUNNING') return;
+
+      const target: Coord = { row: spiderPos.row + dr, col: spiderPos.col + dc };
+      if (
+        target.row < 0 ||
+        target.row >= mazeSize ||
+        target.col < 0 ||
+        target.col >= mazeSize
+      ) {
+        triggerWallBump();
+        return;
+      }
+
+      if (!canMoveBetween(grid, spiderPos, target)) {
+        triggerWallBump();
+        return;
+      }
+
+      const prevFrame = stack.length >= 2 ? stack[stack.length - 2] : null;
+      if (prevFrame && prevFrame.row === target.row && prevFrame.col === target.col) {
+        performPopBacktrack();
+        return;
+      }
+
+      const targetKey = coordKey(target.row, target.col);
+      if (visitedKeys.has(targetKey)) {
+        appendTrace(
+          'DEAD_END',
+          `Already visited ${formatCellName(target.row, target.col, mazeSize)}. Backtrack via Stack POP!`
+        );
+        playBumpSound(soundEnabled);
+        return;
+      }
+
+      performPushMove(target);
+    },
+    [
+      isVictorious,
+      gameMode,
+      gameStatus,
+      spiderPos,
+      mazeSize,
+      grid,
+      stack,
+      visitedKeys,
+      triggerWallBump,
+      performPopBacktrack,
+      performPushMove,
+      appendTrace,
+      soundEnabled,
+    ]
+  );
+
+  // Cell click handler on the board
+  const handleCellClick = useCallback(
+    (coord: Coord) => {
+      const dr = coord.row - spiderPos.row;
+      const dc = coord.col - spiderPos.col;
+      if (Math.abs(dr) + Math.abs(dc) !== 1) return;
+      handleManualMove(dr, dc);
+    },
+    [spiderPos, handleManualMove]
+  );
+
+  // Keyboard navigation (Arrow keys / WASD + Space for DFS step)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F5' && !e.shiftKey) {
+      if (showInfoModal) {
+        if (e.key === 'Escape') setShowInfoModal(false);
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
-        setIsRunning(true);
-      } else if (e.key === 'F5' && e.shiftKey) {
+        handleManualMove(-1, 0);
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
-        setIsRunning(false);
+        handleManualMove(0, 1);
+      } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        handleManualMove(1, 0);
+      } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        handleManualMove(0, -1);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        performPopBacktrack();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [showInfoModal, handleManualMove, performPopBacktrack]);
 
-  const handleUpdateParams = (patch: Partial<CircuitParams>) => {
-    setParams((prev) => ({ ...prev, ...patch }));
-  };
-
-  const handleResetCircuit = () => {
-    setParams(DEFAULT_CIRCUIT_PARAMS);
-    setWires(ALL_WIRES_CONNECTED);
-    setXmm1((prev) => ({ ...prev, mode: 'AC_VOLTAGE', probeTarget: 'SOURCE' }));
-    setXmm2((prev) => ({ ...prev, mode: 'AC_CURRENT' }));
-    setIsRunning(true);
-  };
-
-  const handleLoadPreset = (preset: 'default' | 'high_inductance' | 'resonance_test') => {
-    setWires(ALL_WIRES_CONNECTED);
-    if (preset === 'default') {
-      setParams(DEFAULT_CIRCUIT_PARAMS);
-    } else if (preset === 'high_inductance') {
-      setParams({
-        voltageVrms: 220,
-        frequencyHz: 50,
-        phaseDeg: 0,
-        resistanceOhms: 100,
-        inductanceHenry: 0.3, // 300 mH -> X_L ≈ 94.25 Ω, clear phase lag ~43.3°
-      });
-    } else {
-      setParams({
-        voltageVrms: 120,
-        frequencyHz: 500,
-        phaseDeg: 0,
-        resistanceOhms: 500,
-        inductanceHenry: 0.2, // 200 mH -> X_L ≈ 628.3 Ω
-      });
-    }
-    setIsRunning(true);
-  };
-
-  const handleMeterModeChange = (meterId: 'XMM1' | 'XMM2', mode: MeterMode) => {
-    if (meterId === 'XMM1') {
-      setXmm1((prev) => ({ ...prev, mode }));
-    } else {
-      setXmm2((prev) => ({ ...prev, mode }));
-    }
-    setSelectedComponent(meterId);
-  };
-
-  const handleProbeChange = (meterId: 'XMM1' | 'XMM2', target: ProbeTarget) => {
-    if (meterId === 'XMM1') {
-      setXmm1((prev) => ({ ...prev, probeTarget: target }));
-    }
-  };
-
-  const handleSwitchMode = (mode: AppMode) => {
-    setAppMode(mode);
-    setChallengeFeedback(null);
-    if (mode === 'sandbox') {
-      setWires(ALL_WIRES_CONNECTED);
-    } else {
-      // Prepare active challenge environment
-      handleSelectChallenge(activeChallengeId);
-    }
-  };
-
-  const handleSelectChallenge = (id: ChallengeId) => {
-    setActiveChallengeId(id);
-    setChallengeFeedback(null);
-
-    if (id === 'identify_components') {
-      setWires(ALL_WIRES_CONNECTED);
-      setIdentifyStep(completedChallenges.includes(id) ? 'done' : 'find_resistor');
-    } else if (id === 'connect_circuit') {
-      if (!completedChallenges.includes(id)) {
-        setWires(ALL_WIRES_DISCONNECTED);
-        setIsRunning(false);
-      } else {
-        setWires(ALL_WIRES_CONNECTED);
-      }
-    } else if (id === 'select_instruments') {
-      setWires(ALL_WIRES_CONNECTED);
-      if (!completedChallenges.includes(id)) {
-        setXmm1((prev) => ({ ...prev, mode: 'RESISTANCE', probeTarget: 'SOURCE' }));
-        setXmm2((prev) => ({ ...prev, mode: 'DECIBEL' }));
-        setIsRunning(false);
-      }
-    } else if (id === 'calculate_current') {
-      setWires(ALL_WIRES_CONNECTED);
-      setParams(DEFAULT_CIRCUIT_PARAMS);
-      setXmm1((prev) => ({ ...prev, mode: 'AC_VOLTAGE', probeTarget: 'SOURCE' }));
-      setXmm2((prev) => ({ ...prev, mode: 'AC_CURRENT' }));
-    } else if (id === 'tune_circuit') {
-      setWires(ALL_WIRES_CONNECTED);
-      setParams(DEFAULT_CIRCUIT_PARAMS);
-      setXmm1((prev) => ({ ...prev, mode: 'AC_VOLTAGE', probeTarget: 'SOURCE' }));
-      setXmm2((prev) => ({ ...prev, mode: 'AC_CURRENT' }));
-      setIsRunning(true);
-    }
-  };
-
-  const handleSchematicIdentifyClick = (id: ComponentId) => {
-    setSelectedComponent(id);
-    if (activeChallengeId !== 'identify_components') return;
-
-    if (identifyStep === 'find_resistor') {
-      if (id === 'R1') {
-        setIdentifyStep('find_inductor');
-        setChallengeFeedback({
-          type: 'info',
-          message: 'Correct! That zigzag symbol is Resistor R1 (120 kΩ). Now click the Inductor (L1).',
-        });
-      } else {
-        setChallengeFeedback({
-          type: 'error',
-          message: `You clicked ${id}. Look for the zigzag resistor symbol labeled in kΩ.`,
-        });
-      }
-    } else if (identifyStep === 'find_inductor') {
-      if (id === 'L1') {
-        setIdentifyStep('done');
-        awardChallenge(
-          'identify_components',
-          'Excellent! Both Resistor (R1) and Inductor (L1) identified (+100 pts).'
-        );
-      } else {
-        setChallengeFeedback({
-          type: 'error',
-          message: `You clicked ${id}. Look for the coiled inductor symbol labeled in mH.`,
-        });
-      }
-    }
-  };
-
-  const handleToggleWire = (wireKey: keyof WireConnectionState) => {
-    setWires((prev) => {
-      const next = { ...prev, [wireKey]: !prev[wireKey] };
-      const allDone = Object.values(next).every(Boolean);
-      if (allDone && activeChallengeId === 'connect_circuit') {
-        setIsRunning(true);
-        awardChallenge(
-          'connect_circuit',
-          'Circuit loop and parallel voltmeter complete! Simulation energized (+150 pts).'
-        );
-      }
-      return next;
-    });
-  };
-
-  const handleAutoWireAll = () => {
-    setWires(ALL_WIRES_CONNECTED);
-    setIsRunning(true);
-    if (activeChallengeId === 'connect_circuit') {
-      awardChallenge(
-        'connect_circuit',
-        'All 6 series RL & voltmeter traces connected and energized (+150 pts).'
-      );
-    }
-  };
-
-  const handleVerifyInstruments = () => {
-    if (xmm1.mode !== 'AC_VOLTAGE') {
-      setChallengeFeedback({
-        type: 'error',
-        message: 'Set XMM1 (parallel meter) to AC Voltage (V~) to measure the 220 V source.',
-      });
+  const handleToggleAutoDFS = () => {
+    if (isVictorious) {
+      resetSpiderOnly();
+      setGameMode('AUTO_DFS');
+      setGameStatus('RUNNING');
       return;
     }
-    if (xmm2.mode !== 'AC_CURRENT') {
-      setChallengeFeedback({
-        type: 'error',
-        message: 'Set XMM2 (series meter) to AC Current (A~) to measure loop current.',
-      });
-      return;
-    }
-    if (!isRunning) {
-      setIsRunning(true);
-    }
-    awardChallenge(
-      'select_instruments',
-      'Instruments properly configured! XMM1 reads 220 V and XMM2 reads 1.833 mA (+150 pts).'
-    );
-  };
-
-  const handleVerifyCalculation = (enteredMilliAmps: string) => {
-    const parsed = parseFloat(enteredMilliAmps);
-    if (Number.isNaN(parsed)) {
-      setChallengeFeedback({
-        type: 'error',
-        message: 'Enter a valid numeric value in mA (for example, 1.833).',
-      });
-      return;
-    }
-    setIsRunning(true);
-    const expected = sim.currentMilliAmps; // ~1.83333 mA
-    if (Math.abs(parsed - expected) <= 0.05) {
-      awardChallenge(
-        'calculate_current',
-        `Spot on! I = 220 V / 120 kΩ ≈ ${expected.toFixed(3)} mA, matching XMM2 (+200 pts).`
-      );
+    if (gameMode === 'AUTO_DFS' && gameStatus === 'RUNNING') {
+      setGameStatus('PAUSED');
     } else {
-      setChallengeFeedback({
-        type: 'error',
-        message: `Your answer (${parsed} mA) differs from V / √(R² + X_L²). Remember 220 V / 120,000 Ω is in Amps—multiply by 1000 for mA.`,
-      });
+      setGameMode('AUTO_DFS');
+      setGameStatus('RUNNING');
     }
   };
-
-  const handleVerifyTuneTarget = () => {
-    if (!isRunning) {
-      setChallengeFeedback({
-        type: 'error',
-        message: 'Start the simulation first so live current flows through XMM2.',
-      });
-      return;
-    }
-    if (sim.currentMilliAmps >= 9.5 && sim.currentMilliAmps <= 10.5) {
-      awardChallenge(
-        'tune_circuit',
-        `Target achieved! Loop current is ${sim.currentMilliAmps.toFixed(3)} mA (+250 pts).`
-      );
-    } else {
-      setChallengeFeedback({
-        type: 'error',
-        message: `Current is ${sim.currentMilliAmps.toFixed(3)} mA. Adjust R1 closer to 22 kΩ until XMM2 reads between 9.500 and 10.500 mA.`,
-      });
-    }
-  };
-
-  const isWireEditMode =
-    appMode === 'challenge' && activeChallengeId === 'connect_circuit';
-  const isIdentifyMode =
-    appMode === 'challenge' && activeChallengeId === 'identify_components';
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-100 text-slate-900">
-      <MenuBar
-        isRunning={isRunning}
-        simStatus={sim.status}
-        showGrid={showGrid}
-        showLabels={showLabels}
-        showWaveform={showWaveform}
-        zoom={zoom}
-        appMode={appMode}
-        score={score}
-        completedCount={completedChallenges.length}
-        totalChallenges={CHALLENGES.length}
-        onStartSimulation={() => setIsRunning(true)}
-        onStopSimulation={() => setIsRunning(false)}
-        onResetCircuit={handleResetCircuit}
-        onToggleGrid={() => setShowGrid((g) => !g)}
-        onToggleLabels={() => setShowLabels((l) => !l)}
-        onToggleWaveform={() => setShowWaveform((w) => !w)}
-        onZoomIn={() => setZoom((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))))}
-        onZoomOut={() => setZoom((z) => Math.max(0.75, Number((z - 0.1).toFixed(2))))}
-        onZoomReset={() => setZoom(1)}
-        onSelectComponent={(id) => {
-          setSelectedComponent(id);
-          if (id === 'V1' || id === 'R1' || id === 'L1') {
-            setAppMode('sandbox');
-          }
-        }}
-        onSwitchMode={handleSwitchMode}
-        onOpenCalculator={() => setActiveModal('calculator')}
-        onOpenHelp={() => setActiveModal('help')}
-        onLoadPreset={handleLoadPreset}
-      />
-
-      {/* Main Multisim Workspace Grid */}
-      <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Left/Center Stage: Schematic + Digital Multimeters + Oscilloscope */}
-        <div className="lg:col-span-8 flex flex-col gap-4">
-          <SchematicCanvas
-            params={params}
-            sim={sim}
-            isRunning={isRunning}
-            showGrid={showGrid}
-            showLabels={showLabels}
-            zoom={zoom}
-            selectedComponent={selectedComponent}
-            xmm1={xmm1}
-            xmm2={xmm2}
-            wires={wires}
-            wireEditMode={isWireEditMode}
-            identifyMode={isIdentifyMode}
-            identifyStep={identifyStep}
-            onSelectComponent={(id) => setSelectedComponent(id)}
-            onToggleWire={handleToggleWire}
-            onSchematicIdentifyClick={handleSchematicIdentifyClick}
-          />
-
-          {/* Interactive Digital Multimeters XMM1 & XMM2 */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <MultimeterPanel
-              meter={xmm1}
-              params={params}
-              sim={sim}
-              isRunning={isRunning}
-              isCircuitComplete={isCircuitComplete}
-              isFocused={selectedComponent === 'XMM1'}
-              onModeChange={handleMeterModeChange}
-              onProbeChange={handleProbeChange}
-              onFocus={(id) => setSelectedComponent(id)}
-            />
-            <MultimeterPanel
-              meter={xmm2}
-              params={params}
-              sim={sim}
-              isRunning={isRunning}
-              isCircuitComplete={isCircuitComplete}
-              isFocused={selectedComponent === 'XMM2'}
-              onModeChange={handleMeterModeChange}
-              onProbeChange={handleProbeChange}
-              onFocus={(id) => setSelectedComponent(id)}
-            />
-          </div>
-
-          {showWaveform && (
-            <WaveformAndPhasor params={params} sim={sim} isRunning={isRunning} />
-          )}
+    <div className="min-h-screen arena-green-bg text-slate-900 flex flex-col">
+      {/* Top Bar (Clean 3-Zone Contract) */}
+      <header className="bg-[#0F3D22]/95 border-b border-emerald-800/80 px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+        {/* Zone 1: Brand Title */}
+        <div className="font-display font-extrabold text-xl sm:text-2xl tracking-tight text-amber-300 whitespace-nowrap shrink-0">
+          FREEDOX
         </div>
 
-        {/* Right Control & Learning Deck */}
-        <div className="lg:col-span-4 lg:sticky lg:top-4">
-          <PropertiesAndLabPanel
-            appMode={appMode}
-            params={params}
-            sim={sim}
-            isRunning={isRunning}
-            selectedComponent={selectedComponent}
-            xmm1={xmm1}
-            xmm2={xmm2}
-            wires={wires}
-            activeChallengeId={activeChallengeId}
-            completedChallenges={completedChallenges}
-            score={score}
-            identifyStep={identifyStep}
-            challengeFeedback={challengeFeedback}
-            onSwitchMode={handleSwitchMode}
-            onUpdateParams={handleUpdateParams}
-            onResetCircuit={handleResetCircuit}
-            onSelectChallenge={handleSelectChallenge}
-            onResetWiresForChallenge={() => {
-              setWires(ALL_WIRES_DISCONNECTED);
-              setIsRunning(false);
-              setChallengeFeedback(null);
+        {/* Zone 2: Clean Single-Line Controls */}
+        <nav
+          aria-label="Maze controls"
+          className="hidden md:flex items-center gap-6 text-xs font-semibold text-emerald-100"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setGameMode('MANUAL');
+              setGameStatus('READY');
             }}
-            onAutoWireAll={handleAutoWireAll}
-            onVerifyInstruments={handleVerifyInstruments}
-            onVerifyCalculation={handleVerifyCalculation}
-            onVerifyTuneTarget={handleVerifyTuneTarget}
-            onStartSimulation={() => setIsRunning(true)}
-          />
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              gameMode === 'MANUAL' ? 'text-amber-300 underline underline-offset-4' : ''
+            }`}
+          >
+            Play Manually
+          </button>
+          <button
+            type="button"
+            onClick={() => setGameMode('AUTO_DFS')}
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              gameMode === 'AUTO_DFS' ? 'text-amber-300 underline underline-offset-4' : ''
+            }`}
+          >
+            Auto DFS Solver
+          </button>
+          <button
+            type="button"
+            onClick={() => resetSpiderOnly()}
+            className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Reset Spider
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowInfoModal(true)}
+            className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            How It Works
+          </button>
+        </nav>
+
+        {/* Zone 3: Primary Action */}
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => generateNewMaze(mazeSize)}
+            className="px-4 py-2 text-xs font-bold bg-amber-400 text-slate-950 rounded-lg hover:bg-amber-300 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+          >
+            <Shuffle className="w-3.5 h-3.5" />
+            <span>New Maze</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 max-w-[1320px] w-full mx-auto px-3 sm:px-6 py-4 flex flex-col gap-4">
+        {/* Story & Colorful Action Control Bar */}
+        <section className="bg-white/95 border-[3px] border-[#451A03] rounded-xl px-4 py-3 shadow-lg flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h1 className="font-display font-bold text-base sm:text-lg text-[#451A03]">
+              Free the Spider — Stack, DFS & Backtracking
+            </h1>
+            <p className="text-xs text-slate-600">
+              Guide the trapped spider from Entrance A to Freedom Exit B ·{' '}
+              <span className="font-mono tabular-nums font-semibold text-slate-800">
+                Maze {mazeSize}×{mazeSize}
+              </span>{' '}
+              ·{' '}
+              <span
+                className={`font-semibold ${
+                  isVictorious
+                    ? 'text-emerald-700'
+                    : isDeadEnd
+                      ? 'text-rose-700'
+                      : 'text-blue-700'
+                }`}
+              >
+                {isVictorious
+                  ? '★ Spider Freed at Exit B!'
+                  : isDeadEnd
+                    ? '▲ Dead End — Pop Stack to Backtrack'
+                    : gameMode === 'AUTO_DFS' && gameStatus === 'RUNNING'
+                      ? '● Auto-DFS Exploring...'
+                      : '● Ready at Maze'}
+              </span>
+            </p>
+          </div>
+
+          {/* Colorful Interactive Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleToggleAutoDFS}
+              className={`px-3.5 py-2 text-xs font-bold rounded-lg text-white transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs ${
+                gameMode === 'AUTO_DFS' && gameStatus === 'RUNNING'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-emerald-600 hover:bg-emerald-700'
+              }`}
+            >
+              {gameMode === 'AUTO_DFS' && gameStatus === 'RUNNING' ? (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>Pause DFS</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Run Auto-DFS</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setGameStatus('PAUSED');
+                performDFSStep();
+              }}
+              disabled={isVictorious}
+              className="px-3.5 py-2 text-xs font-bold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              <StepForward className="w-3.5 h-3.5" />
+              <span>Step DFS</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => resetSpiderOnly()}
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-orange-500 text-white hover:bg-orange-600 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset</span>
+            </button>
+
+            {/* Grid Size Selector */}
+            <div className="flex items-center bg-slate-100 border border-slate-300 rounded-lg p-0.5">
+              {[5, 6, 7, 8].map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => generateNewMaze(sz)}
+                  className={`px-2.5 py-1 text-xs font-mono font-bold rounded-md transition-colors cursor-pointer ${
+                    mazeSize === sz
+                      ? 'bg-[#78350F] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {sz}×{sz}
+                </button>
+              ))}
+            </div>
+
+            {/* Speed Selector */}
+            <div className="flex items-center bg-slate-100 border border-slate-300 rounded-lg p-0.5">
+              {(['SLOW', 'NORMAL', 'FAST'] as SpeedSetting[]).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() => setSpeed(sp)}
+                  className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                    speed === sp
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {sp === 'SLOW' ? 'Slow' : sp === 'NORMAL' ? 'Normal' : 'Fast'}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((s) => !s)}
+              aria-label={soundEnabled ? 'Mute sound' : 'Enable sound'}
+              className="p-2 rounded-lg bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200 cursor-pointer"
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-4 h-4" />
+              ) : (
+                <VolumeX className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowInfoModal(true)}
+              aria-label="Open Stack & DFS Guide"
+              className="p-2 rounded-lg bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200 cursor-pointer md:hidden"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+          </div>
+        </section>
+
+        {/* Victory Banner when Spider Reaches Freedom Exit B */}
+        {isVictorious && (
+          <section className="bg-emerald-50 border-[3px] border-emerald-600 rounded-xl px-4 py-3 shadow-md flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Trophy className="w-6 h-6 text-emerald-700 shrink-0" />
+              <div>
+                <h2 className="font-display font-bold text-base text-emerald-950">
+                  Spider Freed! Reached Exit B ({exitCoord.row}, {exitCoord.col})
+                </h2>
+                <p className="text-xs text-emerald-800 font-mono tabular-nums">
+                  Final Path Length: {stack.length} cells · Pushes: {pushCount} · Backtracks (Pops):{' '}
+                  {popCount}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => resetSpiderOnly()}
+                className="px-3.5 py-2 text-xs font-bold bg-white border border-emerald-400 text-emerald-900 rounded-lg hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+              >
+                Replay Maze
+              </button>
+              <button
+                type="button"
+                onClick={() => generateNewMaze(mazeSize)}
+                className="px-4 py-2 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+              >
+                Play Again (New Maze)
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Two-Zone Center Maze & Right Stack Panel */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Center Maze Column */}
+          <div className="lg:col-span-7 xl:col-span-8 flex flex-col gap-3">
+            <MazeBoard
+              grid={grid}
+              stack={stack}
+              visitedKeys={visitedKeys}
+              backtrackedKeys={backtrackedKeys}
+              spiderPos={spiderPos}
+              facingDeg={facingDeg}
+              isDeadEnd={isDeadEnd}
+              isVictorious={isVictorious}
+              wallBump={wallBump}
+              gameMode={gameMode}
+              onCellClick={handleCellClick}
+            />
+
+            {/* Manual Directional Controls & Keyboard Hint Bar */}
+            <div className="bg-white/95 border-[3px] border-[#451A03] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-slate-700 font-medium">
+                Use <strong>Arrow Keys / WASD</strong> or click glowing adjacent cells to move.
+                Press <strong>Backspace</strong> to POP Stack.
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Move Left"
+                  onClick={() => handleManualMove(0, -1)}
+                  disabled={isVictorious}
+                  className="p-2 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 hover:bg-sky-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move Up"
+                  onClick={() => handleManualMove(-1, 0)}
+                  disabled={isVictorious}
+                  className="p-2 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 hover:bg-sky-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move Down"
+                  onClick={() => handleManualMove(1, 0)}
+                  disabled={isVictorious}
+                  className="p-2 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 hover:bg-sky-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowDown className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move Right"
+                  onClick={() => handleManualMove(0, 1)}
+                  disabled={isVictorious}
+                  className="p-2 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 hover:bg-sky-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right-Side Stack Panel */}
+          <div className="lg:col-span-5 xl:col-span-4">
+            <StackPanel
+              stack={stack}
+              pushCount={pushCount}
+              popCount={popCount}
+              isDeadEnd={isDeadEnd}
+              isVictorious={isVictorious}
+              traceLog={traceLog}
+              onPopBacktrack={performPopBacktrack}
+            />
+          </div>
         </div>
       </main>
 
-      <HelpAndToolsModal
-        activeModal={activeModal}
-        onClose={() => setActiveModal(null)}
-        onApplyToCircuit={(v, f, rOhms, lHenry) => {
-          setParams((prev) => ({
-            ...prev,
-            voltageVrms: v,
-            frequencyHz: f,
-            resistanceOhms: rOhms,
-            inductanceHenry: lHenry,
-          }));
-          setWires(ALL_WIRES_CONNECTED);
-          setIsRunning(true);
-        }}
-      />
+      <GameInfoModal open={showInfoModal} onClose={() => setShowInfoModal(false)} />
     </div>
   );
 }

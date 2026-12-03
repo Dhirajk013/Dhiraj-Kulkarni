@@ -1,6 +1,6 @@
 {
-  "name": "RL Circuit Simulator",
-  "description": "Interactive Multisim-inspired AC RL circuit simulation and educational electronics lab with live multimeters, animated current flow, and guided challenges.",
+  "name": "FREEDOX — Free the Spider",
+  "description": "Interactive 2D educational maze game demonstrating Stack, Depth-First Search (DFS), and Backtracking as you guide a trapped spider from Entrance A to Freedom Exit B.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }
